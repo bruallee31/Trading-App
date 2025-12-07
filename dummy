@@ -1,0 +1,109 @@
+
+import streamlit as st
+import pandas as pd
+import yfinance as yf
+import plotly.graph_objects as go
+from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
+import requests
+from backtester import backtest_signals
+from signal_engine import compute_macd_signals, compute_ema_signals, compute_rsi_signals
+
+# --- Sidebar ---
+st.sidebar.title("🔍 Stock Dashboard")
+ticker = st.sidebar.text_input("Enter Stock Ticker", "AAPL")
+period = st.sidebar.selectbox("Period (trading days)", [30, 60, 90, 180, 252], index=1)
+indicator_type = st.sidebar.radio("Select Indicator", ("MACD", "EMA", "RSI"))
+
+# --- Fetch Stock Data ---
+stock = yf.Ticker(ticker)
+hist = stock.history(period="1y")[['Open', 'High', 'Low', 'Close', 'Volume']].dropna()
+hist = hist.tail(period)
+
+# --- Signal Engine ---
+if indicator_type == "MACD":
+    hist = compute_macd_signals(hist)
+elif indicator_type == "EMA":
+    hist = compute_ema_signals(hist)
+elif indicator_type == "RSI":
+    hist = compute_rsi_signals(hist)
+
+# --- Backtest Signals ---
+if indicator_type == "MACD":
+    signal_col = "MACD_signal_type"
+elif indicator_type == "EMA":
+    signal_col = "EMA_signal_type"
+elif indicator_type == "RSI":
+    signal_col = "RSI_signal_type"
+
+
+trades_df, equity_df, summary = backtest_signals(hist, signal_column=signal_col)
+
+# Show Summary
+st.subheader("📊 Backtest Summary")
+st.markdown(f"**Initial Capital:** ${summary['Initial Capital']:,}")
+st.markdown(f"**Final Capital:** ${summary['Final Capital']:,}")
+st.markdown(f"**Total Trades:** {summary['Total Trades']}")
+st.markdown(f"**Win Rate:** {summary['Win Rate']}%")
+
+# Show Trade Log
+st.subheader("📈 Trade Log")
+st.dataframe(trades_df)
+
+# Show Equity Curve
+import plotly.express as px
+st.subheader("📉 Equity Curve")
+fig_equity = px.line(equity_df, y="Equity", title="Equity Over Time")
+st.plotly_chart(fig_equity, use_container_width=True)
+
+# --- Plot Chart ---
+fig = go.Figure()
+fig.add_trace(go.Scatter(x=hist.index, y=hist['Close'], name='Close Price', line=dict(color='blue')))
+
+if indicator_type == "MACD":
+    fig.add_trace(go.Scatter(x=hist.index, y=hist['MACD'], name='MACD', line=dict(color='cyan')))
+    fig.add_trace(go.Scatter(x=hist.index, y=hist['MACD_signal'], name='Signal Line', line=dict(color='red')))
+    fig.add_trace(go.Scatter(x=hist.index[hist['MACD_signal_type'] == 'Buy'], y=hist['Close'][hist['MACD_signal_type'] == 'Buy'], mode='markers', marker=dict(symbol='triangle-up', color='green', size=10), name='MACD Buy Signal'))
+    fig.add_trace(go.Scatter(x=hist.index[hist['MACD_signal_type'] == 'Sell'], y=hist['Close'][hist['MACD_signal_type'] == 'Sell'], mode='markers', marker=dict(symbol='triangle-down', color='red', size=10), name='MACD Sell Signal'))
+
+elif indicator_type == "EMA":
+    fig.add_trace(go.Scatter(x=hist.index, y=hist["EMA_fast"], name='EMA 12 (Fast)', line=dict(color='purple')))
+    fig.add_trace(go.Scatter(x=hist.index, y=hist["EMA_slow"], name='EMA 26 (Slow)', line=dict(color='orange')))
+    fig.add_trace(go.Scatter(x=hist.index[hist['EMA_signal_type'] == 'Buy'], y=hist['Close'][hist['EMA_signal_type'] == 'Buy'], mode='markers', marker=dict(color='green', size=10, symbol='triangle-up'), name='EMA Buy Signal'))
+    fig.add_trace(go.Scatter(x=hist.index[hist['EMA_signal_type'] == 'Sell'], y=hist['Close'][hist['EMA_signal_type'] == 'Sell'], mode='markers', marker=dict(color='red', size=10, symbol='triangle-down'), name='EMA Sell Signal'))
+
+elif indicator_type == "RSI":
+    fig.add_trace(go.Scatter(x=hist.index[hist["RSI_signal_type"] == "Buy"], y=hist["Close"][hist["RSI_signal_type"] == "Buy"], mode='markers', marker=dict(symbol='triangle-up', color='green', size=10), name='RSI Buy Signal'))
+    fig.add_trace(go.Scatter(x=hist.index[hist["RSI_signal_type"] == "Sell"], y=hist["Close"][hist["RSI_signal_type"] == "Sell"], mode='markers', marker=dict(symbol='triangle-down', color='red', size=10), name='RSI Sell Signal'))
+
+# --- Output ---
+st.title(f"📈 {ticker.upper()} Price & {indicator_type} Signals")
+st.plotly_chart(fig, use_container_width=True)
+st.dataframe(hist.tail(period))
+
+# --- Export to CSV ---
+csv = hist.to_csv().encode('utf-8')
+st.download_button("📤 Download Data as CSV", csv, file_name=f"{ticker}_data.csv")
+
+# --- News Sentiment ---
+st.subheader("📰 Recent News Headlines & Sentiment")
+api_key = 'e7039e161c2846138a375bf3d1101b5c'
+url = (
+    f"https://newsapi.org/v2/everything?q={ticker}&"
+    f"language=en&sortBy=publishedAt&pageSize=10&"
+    f"domains=finance.yahoo.com,cnbc.com,marketwatch.com,wsj.com,bloomberg.com,forbes.com&"
+    f"apiKey={api_key}"
+)
+
+response = requests.get(url)
+data = response.json()
+analyzer = SentimentIntensityAnalyzer()
+
+if data["status"] == "ok" and data["articles"]:
+    for article in data["articles"]:
+        headline = article["title"]
+        sentiment = analyzer.polarity_scores(headline)
+        st.markdown(f"**📰 {headline}**")
+        st.markdown(f"📊 Sentiment Score: `{sentiment['compound']:.3f}`")
+        st.markdown("---")
+else:
+    st.warning("No news articles found.")

@@ -1,0 +1,8 @@
+{
+  "symbol": "BTC-USD",
+  "signal": "Buy",
+  "position_pct": 100.0,
+  "fallback_price": 114618.34375,
+  "order_type": "market",
+  "extended_hours": false
+}
